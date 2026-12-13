@@ -1,0 +1,89 @@
+name: build
+
+# Builds Caddy with klzgrad/forwardproxy@naive plus the UoT patch, tests it
+# against the current sing-box release, and publishes the binaries.
+#
+# A build happens only when there is something new: a new upstream commit, or a
+# change to the patch, the build script or the pinned sing version.
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: build
+  cancel-in-progress: false
+
+# An explicit shell makes GitHub run bash with "-eo pipefail". Without it a
+# failing test piped into tee would still count as a success.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Decide whether there is anything new to build
+        id: plan
+        run: |
+          upstream=$(git ls-remote https://github.com/klzgrad/forwardproxy refs/heads/naive | cut -f1)
+          test -n "$upstream"
+          patch=$(printf '%s' "$(git rev-parse HEAD:patch)$(git rev-parse HEAD:build.sh)$(cat SING_VERSION)" | sha256sum | cut -c1-7)
+          tag="naive-${upstream:0:7}-uot-$patch"
+          echo "upstream=$upstream" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "Release $tag already exists, nothing to do."
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-go@v6
+        if: steps.plan.outputs.build == 'true'
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Build
+        if: steps.plan.outputs.build == 'true'
+        env:
+          UPSTREAM_REF: ${{ steps.plan.outputs.upstream }}
+        run: |
+          go install github.com/caddyserver/xcaddy/cmd/xcaddy@latest
+          ./build.sh
+
+      - name: End-to-end test with sing-box
+        if: steps.plan.outputs.build == 'true'
+        run: |
+          ./test/smoke.sh | tee smoke.log
+          echo "tested with: $(grep -m1 '^sing-box ' smoke.log)" >> dist/build-info.txt
+
+      - name: Release
+        if: steps.plan.outputs.build == 'true'
+        env:
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          caddy_version=$(sed -n 's/^caddy: //p' dist/build-info.txt)
+          gh release create "$TAG" dist/caddy-linux-* dist/sha256sums.txt \
+            --title "Caddy $caddy_version + naive + UoT ($TAG)" \
+            --notes-file dist/build-info.txt \
+            --latest
+
+      # GitHub disables scheduled workflows in public repositories after 60 days
+      # without repository activity. Re-enabling the workflow resets that timer.
+      - name: Keep the schedule alive
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/build.yml/enable"

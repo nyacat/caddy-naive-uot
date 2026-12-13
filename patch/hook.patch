@@ -1,0 +1,24 @@
+diff --git a/forwardproxy.go b/forwardproxy.go
+index ec13e91..9892af5 100644
+--- a/forwardproxy.go
++++ b/forwardproxy.go
+@@ -42,6 +42,7 @@ import (
+ 	"github.com/caddyserver/caddy/v2/caddyconfig/caddyfile"
+ 	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
+ 	"github.com/caddyserver/forwardproxy/httpclient"
++	"github.com/caddyserver/forwardproxy/uotrelay"
+ 	"go.uber.org/zap"
+ 	"golang.org/x/net/proxy"
+ )
+@@ -521,6 +522,11 @@ func (h Handler) dialContextCheckACL(ctx context.Context, network, hostPort stri
+ 		return nil, caddyhttp.Error(http.StatusBadRequest, err)
+ 	}
+ 
++	if uotrelay.IsMagicAddress(host) {
++		// sing-box UDP over TCP: the "target" is a magic hostname, not a real host.
++		return h.dialUoT(host)
++	}
++
+ 	if h.upstream != nil {
+ 		// if upstreaming -- do not resolve locally nor check acl
+ 		conn, err = h.dialContext(ctx, network, hostPort)
