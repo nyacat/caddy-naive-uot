@@ -5,7 +5,8 @@
 # official sing-box release with a naive outbound that has UDP over TCP enabled,
 # and sends UDP datagrams through it to a local echo server.
 #
-# Needs Go, curl and tar. Runs entirely on 127.0.0.0/8. Linux amd64 only.
+# Needs Go, curl and tar. Runs entirely on 127.0.0.0/8, on unprivileged ports,
+# so it works as a normal user. Linux amd64 only.
 #
 #   CADDY             Caddy binary to test (default: ../dist/caddy-linux-amd64)
 #   SINGBOX_VERSION   sing-box release to use, e.g. 1.14.9 (default: latest)
@@ -48,10 +49,13 @@ pids+=($!)
 
 # --- Caddy as the naive server -------------------------------------------------
 # The ACL allows 127.0.0.1 only, so 127.0.0.2 doubles as the "forbidden" target.
+# https_port makes 8443 "the HTTPS port", so the site address below is the same
+# shape as the production one (":443, example.com") without needing port 443.
 export XDG_DATA_HOME=$tmp/data XDG_CONFIG_HOME=$tmp/config
 cat > "$tmp/Caddyfile" <<'EOF'
 {
 	admin off
+	https_port 8443
 	auto_https disable_redirects
 	skip_install_trust
 	order forward_proxy first
@@ -73,11 +77,20 @@ cat > "$tmp/Caddyfile" <<'EOF'
 }
 EOF
 "$caddy" run --config "$tmp/Caddyfile" --adapter caddyfile > "$tmp/caddy.log" 2>&1 &
-pids+=($!)
+caddy_pid=$!
+pids+=("$caddy_pid")
 
 ca=$XDG_DATA_HOME/caddy/pki/authorities/local/root.crt
-for _ in $(seq 50); do [ -s "$ca" ] && break; sleep 0.2; done
-[ -s "$ca" ] || fail "Caddy did not create its local CA"
+ready=
+for _ in $(seq 50); do
+  kill -0 "$caddy_pid" 2>/dev/null || fail "Caddy exited during startup"
+  if [ -s "$ca" ] && (exec 3<>/dev/tcp/127.0.0.1/8443) 2>/dev/null; then
+    ready=1
+    break
+  fi
+  sleep 0.2
+done
+[ -n "$ready" ] || fail "Caddy did not start listening on 127.0.0.1:8443"
 
 # --- sing-box: four UDP entry points, each forwarded through the naive server --
 cat > "$tmp/sing-box.json" <<EOF
