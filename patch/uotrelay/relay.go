@@ -50,7 +50,15 @@ func Dial(host string, allow Allow) (net.Conn, error) {
 	}
 	tunnel, stream := net.Pipe()
 	go serve(stream, udpConn, host == uot.MagicAddress, allow)
-	return tunnel, nil
+	return uotTunnel{tunnel}, nil
+}
+
+// dualStream calls CloseWrite when the client stops sending. A pipe cannot
+// half-close, and UDP has no EOF to unblock the other direction.
+type uotTunnel struct{ net.Conn }
+
+func (t uotTunnel) CloseWrite() error {
+	return t.Close()
 }
 
 func serve(stream net.Conn, udpConn *net.UDPConn, version2 bool, allow Allow) {

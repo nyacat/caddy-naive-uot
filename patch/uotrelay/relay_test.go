@@ -3,6 +3,7 @@ package uotrelay
 import (
 	"bytes"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"testing"
@@ -103,6 +104,31 @@ func TestMagicAddress(t *testing.T) {
 		if got := IsMagicAddress(host); got != want {
 			t.Errorf("IsMagicAddress(%q) = %v, want %v", host, got, want)
 		}
+	}
+}
+
+func TestClientEOFUnblocksRead(t *testing.T) {
+	for _, host := range []string{uot.LegacyMagicAddress, uot.MagicAddress} {
+		t.Run(host, func(t *testing.T) {
+			conn, err := Dial(host, allowAll)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if err := conn.SetReadDeadline(time.Now().Add(replyTimeout)); err != nil {
+				t.Fatal(err)
+			}
+
+			// Match forwardproxy's dualStream when the client stops sending.
+			if cw, ok := conn.(interface{ CloseWrite() error }); ok {
+				if err := cw.CloseWrite(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, io.ErrClosedPipe) && !errors.Is(err, io.EOF) {
+				t.Fatalf("expected tunnel to close after client EOF, got %v", err)
+			}
+		})
 	}
 }
 
